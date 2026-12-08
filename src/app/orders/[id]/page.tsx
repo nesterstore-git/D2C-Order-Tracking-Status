@@ -2,6 +2,7 @@
 
 import { use, useEffect, useState } from "react";
 import { PageLoader } from "../../page-loader";
+import { AppSidebar } from "../../app-sidebar";
 
 const stages = ["Manifested", "Picked up", "In transit", "Out for delivery", "Delivered"];
 const fmt = (value: unknown) => new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(typeof value === "string" ? value : (value as { value: string }).value));
@@ -28,7 +29,7 @@ export default function OrderDetail({ params }: { params: Promise<{ id: string }
   const order = data?.order as Record<string, unknown> | undefined;
   const shipments = data?.shipments as Array<Record<string, unknown>> | undefined;
 
-  return <main className="shell"><DetailSidebar /><section className="detail-page">
+  return <main className="shell"><AppSidebar active="orders" /><section className="detail-page">
     <div className="breadcrumbs"><a href="/orders">Orders</a><span>›</span><b>{String(order?.order_name || "…")}</b></div>
     <header><div><h1>Order {String(order?.order_name || "Loading…")}</h1><span className="detail-status">{String(order?.fulfillment_status || "").replaceAll("_", " ")}</span></div><div className="detail-actions"><button onClick={() => navigator.clipboard.writeText(String(order?.order_name || ""))}>Copy order number</button><a className="outline-link" href="/orders">Back to orders</a></div></header>
     <section className="summary-grid"><Info label="Placed" value={order?.created_at ? fmt(order.created_at) : "—"} /><Info label="Shipments" value={String(shipments?.length || 0)} note="Delhivery tracking" /><Info label="Delivery" value={`${shipments?.filter((shipment) => shipment.status === "Delivered").length || 0} of ${shipments?.length || 0} delivered`} note="Live shipment status" /><Info label="Fulfillment" value={String(order?.fulfillment_status || "—").replaceAll("_", " ")} /></section>
@@ -46,5 +47,3 @@ function ShipmentCard({ shipment }: { shipment: Record<string, unknown> }) {
 }
 
 function Info({ label, value, note }: { label: string; value: string; note?: string }) { return <article className="info-card"><small>{label}</small><strong>{value}</strong>{note && <span>{note}</span>}</article>; }
-
-function DetailSidebar() { return <aside className="sidebar"><div className="brand"><span className="brand-mark">◇</span><span><strong>Nesterstore</strong><small>Shipment tracker</small></span></div><nav><p>MENU</p><a href="/">▦ <span>Dashboard</span></a><a className="active" href="/orders">◇ <span>Orders</span></a><a href="/delivery-delays">◷ <span>Delivery delays</span></a></nav><section className="sources"><p>DATA SOURCES</p><span><i className="green" />Shopify <small>orders</small></span><span><i className="green" />Delhivery <small>live tracking</small></span><span><i className="gray" />Blue Dart <small>link-out only</small></span></section></aside>; }

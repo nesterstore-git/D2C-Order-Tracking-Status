@@ -2,6 +2,7 @@
 
 import { use, useEffect, useMemo, useState } from "react";
 import { PageLoader } from "../../page-loader";
+import { AppSidebar } from "../../app-sidebar";
 
 type TrackingRecord = Record<string, unknown>;
 const stages = ["Manifested", "Picked up", "In transit", "Out for delivery", "Delivered"];
@@ -71,11 +72,7 @@ export default function TrackingPage({ params }: { params: Promise<{ waybill: st
   if (loading) return <PageLoader label="Loading shipment tracking…" />;
 
   return <main className="tracking-shell">
-    <aside className="tracking-sidebar">
-      <a className="tracking-brand" href="/orders"><span>◇</span><b>Nesterstore<small>Shipment tracker</small></b></a>
-      <nav><p>MENU</p><a href="/">▦ <span>Dashboard</span></a><a className="active" href="/orders">◇ <span>Orders</span></a><a href="/delivery-delays">◷ <span>Delivery delays</span></a></nav>
-      <section className="sources"><p>DATA SOURCES</p><span><i className="green" />Shopify <small>orders</small></span><span><i className="green" />Delhivery <small>live tracking</small></span><span><i className="gray" />Blue Dart <small>link-out only</small></span></section>
-    </aside>
+    <AppSidebar active="orders" />
     <section className="tracking-content">
       <div className="tracking-breadcrumbs"><a href="/orders">Orders</a><span>›</span><a href={`/orders/${value(shipment?.order_id)}`}>{value(shipment?.order_id) || "Order"}</a><span>›</span><b>Tracking {waybill}</b></div>
       <header className="tracking-header">
