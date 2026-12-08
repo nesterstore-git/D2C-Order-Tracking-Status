@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { createSessionToken } from "@/lib/session-token";
 
 export async function POST(request: Request) {
-  if (!databaseConfigured()) return NextResponse.json({ error: "Authentication storage is not configured. Set DATABASE_URL and apply the authentication migration." }, { status: 503 });
+  if (!databaseConfigured() || !process.env.AUTH_SECRET) return NextResponse.json({ error: "Authentication is not configured. Set DATABASE_URL and AUTH_SECRET in the deployment environment." }, { status: 503 });
   const { email, password } = await request.json() as { email?: unknown; password?: unknown };
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
   if (!normalizedEmail || typeof password !== "string") return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
