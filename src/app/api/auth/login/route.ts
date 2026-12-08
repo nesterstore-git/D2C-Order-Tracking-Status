@@ -1,0 +1,18 @@
+import bcrypt from "bcryptjs";
+import { NextResponse } from "next/server";
+import { createSession, databaseConfigured, sessionCookie } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { createSessionToken } from "@/lib/session-token";
+
+export async function POST(request: Request) {
+  if (!databaseConfigured()) return NextResponse.json({ error: "Authentication storage is not configured. Set DATABASE_URL and apply the authentication migration." }, { status: 503 });
+  const { email, password } = await request.json() as { email?: unknown; password?: unknown };
+  const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!normalizedEmail || typeof password !== "string") return NextResponse.json({ error: "Email and password are required." }, { status: 400 });
+  const user = await prisma().user.findUnique({ where: { email: normalizedEmail } });
+  if (!user?.passwordHash || !await bcrypt.compare(password, user.passwordHash)) return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
+  const session = await createSession(user.id);
+  const response = NextResponse.json({ user: { id: user.id, email: user.email } });
+  response.cookies.set(sessionCookie(await createSessionToken(session.id, session.expiresAt), session.expiresAt));
+  return response;
+}

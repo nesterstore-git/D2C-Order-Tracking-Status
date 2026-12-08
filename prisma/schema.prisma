@@ -1,0 +1,41 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String?
+  supabaseUserId String? @unique
+  role         String    @default("USER")
+  createdAt    DateTime  @default(now())
+  sessions     Session[]
+  invitations  AccessInvite[] @relation("InvitationCreator")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AccessInvite {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdBy String
+  createdAt DateTime @default(now())
+
+  creator User @relation("InvitationCreator", fields: [createdBy], references: [id], onDelete: Cascade)
+
+  @@index([createdBy])
+}

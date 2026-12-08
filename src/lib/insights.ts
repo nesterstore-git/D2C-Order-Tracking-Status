@@ -1,0 +1,60 @@
+import { BigQuery } from "@google-cloud/bigquery";
+
+function client() {
+  const credentials = process.env.GCP_SERVICE_ACCOUNT_JSON;
+  if (!credentials) throw new Error("GCP_SERVICE_ACCOUNT_JSON is not configured.");
+  return new BigQuery({ projectId: process.env.GCP_PROJECT_ID || "nesterstore", credentials: JSON.parse(credentials) });
+}
+
+const tables = { orders: "`nesterstore.d2c_tracker.shopify_orders`", shipments: "`nesterstore.d2c_tracker.delhivery_shipments`", events: "`nesterstore.d2c_tracker.delhivery_tracking_events`" };
+
+export async function getDashboard() {
+  const sql = `WITH latest AS (SELECT order_id, ARRAY_AGG(STRUCT(waybill,status,destination,status_at,JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] shipment, COUNT(*) shipment_count FROM ${tables.shipments} GROUP BY order_id), base AS (SELECT o.order_id,o.order_name,o.created_at,o.fulfillment_status,l.shipment,l.shipment_count FROM ${tables.orders} o LEFT JOIN latest l ON l.order_id=o.order_id WHERE DATE(o.created_at,'Asia/Kolkata') BETWEEN DATE_SUB(CURRENT_DATE('Asia/Kolkata'), INTERVAL 6 DAY) AND CURRENT_DATE('Asia/Kolkata')) SELECT * FROM base ORDER BY created_at DESC`;
+  const [rows] = await client().query({ query: sql });
+  const orders = rows as Array<{ order_id: string; order_name: string; created_at: { value: string }; fulfillment_status: string; shipment?: { waybill?: string; status?: string; destination?: string; status_at?: { value: string }; expected_delivery_date?: string }; shipment_count: number }>;
+  const statusCount = (status: string) => orders.filter((order) => order.fulfillment_status === status).length;
+  const attention = orders.filter((order) => ["UNFULFILLED", "PARTIALLY_FULFILLED", "ON_HOLD"].includes(order.fulfillment_status)).slice(0, 6).map((order) => ({ id: order.order_id, number: order.order_name, fulfillment: order.fulfillment_status, placedAt: order.created_at.value, tracking: order.shipment?.waybill || null, delivery: order.shipment?.status || null }));
+  const shipments = orders.filter((order) => order.shipment?.waybill);
+  const delivered = shipments.filter((order) => order.shipment?.status === "Delivered").length;
+  const inTransit = shipments.filter((order) => ["In Transit", "Dispatched", "Manifested", "Pending", "Not Picked"].includes(order.shipment?.status || "")).length;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const tomorrow = new Date(`${today}T00:00:00+05:30`);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowKey = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(tomorrow);
+  const expectedDate = (shipment: typeof shipments[number]) => shipment.shipment?.expected_delivery_date?.slice(0, 10);
+  const pendingShipments = shipments.filter((order) => order.shipment?.status !== "Delivered");
+  const destinations = [...shipments.reduce((counts, order) => {
+    const destination = order.shipment?.destination;
+    if (destination) counts.set(destination, (counts.get(destination) || 0) + 1);
+    return counts;
+  }, new Map<string, number>())].sort(([, left], [, right]) => right - left).slice(0, 5).map(([name, shipments]) => ({ name, shipments }));
+  return { period: { from: orders.at(-1)?.created_at.value || null, to: orders[0]?.created_at.value || null }, totalOrders: orders.length, kpis: [{ label: "Fulfilled", value: statusCount("FULFILLED"), note: "Orders fully fulfilled", tone: "green" }, { label: "Partially fulfilled", value: statusCount("PARTIALLY_FULFILLED"), note: "Some items not shipped yet", tone: "amber" }, { label: "Unfulfilled", value: statusCount("UNFULFILLED"), note: "Waiting to be shipped", tone: "gray" }, { label: "On hold", value: statusCount("ON_HOLD"), note: "Needs a decision", tone: "red" }], shipmentStats: { total: shipments.length, delivered, inTransit, withoutTracking: orders.filter((order) => !order.shipment?.waybill).length }, deliveryRisk: { overdue: pendingShipments.filter((order) => { const expected = expectedDate(order); return expected && expected < today; }).length, dueSoon: pendingShipments.filter((order) => { const expected = expectedDate(order); return expected && expected >= today && expected <= tomorrowKey; }).length }, destinations, attention };
+}
+
+export async function getDeliveryDelays() {
+  const sql = `WITH latest AS (SELECT order_id, ARRAY_AGG(STRUCT(waybill,status,destination,status_at,JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] AS shipment FROM ${tables.shipments} GROUP BY order_id) SELECT o.order_id,o.order_name,'Delhivery' AS carrier,l.shipment.waybill,l.shipment.status,l.shipment.destination,l.shipment.status_at,l.shipment.expected_delivery_date,DATE_DIFF(CURRENT_DATE('Asia/Kolkata'), SAFE_CAST(SUBSTR(l.shipment.expected_delivery_date, 1, 10) AS DATE), DAY) AS delay_days FROM ${tables.orders} o JOIN latest l ON l.order_id=o.order_id WHERE l.shipment.status != 'Delivered' AND SAFE_CAST(SUBSTR(l.shipment.expected_delivery_date, 1, 10) AS DATE) <= DATE_ADD(CURRENT_DATE('Asia/Kolkata'), INTERVAL 1 DAY) ORDER BY delay_days DESC,l.shipment.status_at DESC LIMIT 100`;
+  const [rows] = await client().query({ query: sql });
+  const shipments = (rows as Array<{ order_id: string; order_name: string; carrier: string; waybill: string; status: string; destination: string; status_at: { value?: string } | string; expected_delivery_date: string; delay_days: number }>).map((shipment) => ({ ...shipment, statusAt: typeof shipment.status_at === "string" ? shipment.status_at : shipment.status_at?.value || "", delayDays: Number(shipment.delay_days) }));
+  const overdue = shipments.filter((shipment) => shipment.delayDays > 0);
+  return { summary: { total: overdue.length, critical: overdue.filter((shipment) => shipment.delayDays >= 3).length, warning: overdue.filter((shipment) => shipment.delayDays >= 1 && shipment.delayDays < 3).length, dueToday: shipments.filter((shipment) => shipment.delayDays === 0).length, averageDelay: overdue.length ? Math.round(overdue.reduce((total, shipment) => total + shipment.delayDays, 0) / overdue.length * 10) / 10 : 0 }, shipments };
+}
+
+export async function getOrderDetail(orderId: string) {
+  const [orderRows, shipmentRows] = await Promise.all([
+    client().query({ query: `SELECT order_id,order_name,created_at,financial_status,fulfillment_status,tracking_numbers FROM ${tables.orders} WHERE order_id=@orderId LIMIT 1`, params: { orderId } }),
+    client().query({ query: `SELECT waybill,status,status_type,status_at,destination,JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date FROM ${tables.shipments} WHERE order_id=@orderId ORDER BY status_at DESC`, params: { orderId } }),
+  ]);
+  const order = (orderRows[0] as Array<Record<string, unknown>>)[0];
+  if (!order) return null;
+  const shipments = shipmentRows[0] as Array<{ waybill: string; status: string; status_type: string; status_at: { value: string }; destination: string }>;
+  return { order, shipments };
+}
+
+export async function getTracking(waybill: string) {
+  const [shipmentRows, eventRows] = await Promise.all([
+    client().query({ query: `SELECT s.order_id,s.waybill,s.status,s.status_type,s.status_at,s.destination,o.order_name,JSON_VALUE(s.raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date FROM ${tables.shipments} s LEFT JOIN ${tables.orders} o ON o.order_id=s.order_id WHERE s.waybill=@waybill LIMIT 1`, params: { waybill } }),
+    client().query({ query: `SELECT waybill,status,status_type,status_code,event_at,location,instructions,synced_at FROM ${tables.events} WHERE waybill=@waybill ORDER BY event_at DESC, synced_at DESC`, params: { waybill } }),
+  ]);
+  const shipment = (shipmentRows[0] as Array<Record<string, unknown>>)[0] || null;
+  return { shipment, events: eventRows[0] };
+}
