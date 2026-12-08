@@ -5,6 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { createSessionToken } from "@/lib/session-token";
 
 export async function POST(request: Request) {
+  try {
+    return await signup(request);
+  } catch (error) {
+    console.error("Signup failed.", error);
+    return NextResponse.json({ error: "Authentication database connection failed. Verify Render DATABASE_URL and DIRECT_URL, then redeploy." }, { status: 503 });
+  }
+}
+
+async function signup(request: Request) {
   if (!databaseConfigured() || !process.env.AUTH_SECRET) return NextResponse.json({ error: "Authentication is not configured. Set DATABASE_URL and AUTH_SECRET in the deployment environment." }, { status: 503 });
   const { email, password, confirmPassword } = await request.json() as { email?: unknown; password?: unknown; confirmPassword?: unknown };
   const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
