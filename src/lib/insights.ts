@@ -40,14 +40,18 @@ export async function getDeliveryDelays() {
 }
 
 export async function getOrderDetail(orderId: string) {
-  const [orderRows, shipmentRows] = await Promise.all([
+  const [orderRows, shipmentRows, trackingRows] = await Promise.all([
     client().query({ query: `SELECT order_id,order_name,created_at,financial_status,fulfillment_status,tracking_numbers FROM ${tables.orders} WHERE order_id=@orderId LIMIT 1`, params: { orderId } }),
     client().query({ query: `SELECT waybill,status,status_type,status_at,destination,JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date FROM ${tables.shipments} WHERE order_id=@orderId ORDER BY status_at DESC`, params: { orderId } }),
+    client().query({ query: `SELECT DISTINCT JSON_VALUE(tracking, '$.number') AS waybill, JSON_VALUE(tracking, '$.company') AS carrier, JSON_VALUE(tracking, '$.url') AS tracking_url FROM ${tables.orders}, UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.fulfillments')) AS fulfillment, UNNEST(JSON_QUERY_ARRAY(fulfillment, '$.trackingInfo')) AS tracking WHERE order_id=@orderId AND JSON_VALUE(tracking, '$.number') IS NOT NULL`, params: { orderId } }),
   ]);
   const order = (orderRows[0] as Array<Record<string, unknown>>)[0];
   if (!order) return null;
   const shipments = shipmentRows[0] as Array<{ waybill: string; status: string; status_type: string; status_at: { value: string }; destination: string }>;
-  return { order, shipments };
+  const tracking = trackingRows[0] as Array<{ waybill: string; carrier: string | null; tracking_url: string | null }>;
+  const shipmentByWaybill = new Map(shipments.map((shipment) => [shipment.waybill, shipment]));
+  const orderedShipments = tracking.map(({ waybill, carrier, tracking_url }) => ({ ...shipmentByWaybill.get(waybill), waybill, carrier: carrier || "Carrier", tracking_url })).concat(shipments.filter((shipment) => !tracking.some(({ waybill }) => waybill === shipment.waybill)).map((shipment) => ({ ...shipment, carrier: "Delhivery", tracking_url: null })));
+  return { order, shipments: orderedShipments };
 }
 
 export async function getTracking(waybill: string) {

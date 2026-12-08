@@ -37,9 +37,12 @@ export default function OrderDetail({ params }: { params: Promise<{ id: string }
 }
 
 function ShipmentCard({ shipment }: { shipment: Record<string, unknown> }) {
-  const status = String(shipment.status || "Pending");
+  const status = String(shipment.status || "Tracking unavailable");
   const currentStage = stageIndex(status);
-  return <article className="shipment-card"><div className="shipment-head"><span className="carrier">Delhivery</span><b className="shipment-status">{status}</b></div><h3>{String(shipment.waybill)}</h3><div className="shipment-progress" aria-label={`Delivery progress: ${status}`}>{stages.map((stage, index) => <div className={index <= currentStage ? "done" : ""} key={stage}><i>{index <= currentStage ? "✓" : ""}</i><small>{stage}</small></div>)}</div><p className="shipment-update"><b>Current update:</b> {progressMessage(status)}</p><div className="shipment-meta"><p><span>Destination</span>{String(shipment.destination || "Not available")}</p><p><span>Last update</span>{shipment.status_at ? fmt(shipment.status_at) : "—"}</p></div><a className="primary-link" href={`/tracking/${shipment.waybill}`}>View full tracking</a></article>;
+  const carrier = String(shipment.carrier || "Delhivery");
+  const trackingUrl = typeof shipment.tracking_url === "string" ? shipment.tracking_url : "";
+  const isDelhivery = carrier.toLowerCase() === "delhivery";
+  return <article className="shipment-card"><div className="shipment-head"><span className="carrier">{carrier}</span><b className="shipment-status">{status}</b></div><h3>{String(shipment.waybill)}</h3><div className="shipment-progress" aria-label={`Delivery progress: ${status}`}>{stages.map((stage, index) => <div className={index <= currentStage ? "done" : ""} key={stage}><i>{index <= currentStage ? "✓" : ""}</i><small>{stage}</small></div>)}</div><p className="shipment-update"><b>Current update:</b> {progressMessage(status)}</p><div className="shipment-meta"><p><span>Destination</span>{String(shipment.destination || "Not available")}</p><p><span>Last update</span>{shipment.status_at ? fmt(shipment.status_at) : "—"}</p></div>{isDelhivery ? <a className="primary-link" href={`/tracking/${shipment.waybill}`}>View full tracking</a> : trackingUrl ? <a className="primary-link" href={trackingUrl} target="_blank" rel="noreferrer">View carrier tracking</a> : <p className="shipment-update">Carrier tracking is not available yet.</p>}</article>;
 }
 
 function Info({ label, value, note }: { label: string; value: string; note?: string }) { return <article className="info-card"><small>{label}</small><strong>{value}</strong>{note && <span>{note}</span>}</article>; }
