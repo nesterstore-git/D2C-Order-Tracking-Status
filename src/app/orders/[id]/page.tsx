@@ -6,7 +6,14 @@ import { AppSidebar } from "../../app-sidebar";
 
 const stages = ["Manifested", "Picked up", "In transit", "Out for delivery", "Delivered"];
 const fmt = (value: unknown) => new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(typeof value === "string" ? value : (value as { value: string }).value));
-const stageIndex = (status: string) => ({ "Manifested": 0, "Picked up": 1, "Dispatched": 2, "In Transit": 2, "In transit": 2, "Out for Delivery": 3, "Delivered": 4 }[status] ?? -1);
+const stageIndex = (status: string, statusType: string) => {
+  const normalized = status.toLowerCase();
+  if (statusType === "DL" || /delivered/.test(normalized)) return 4;
+  if (statusType === "OF" || /out for delivery/.test(normalized)) return 3;
+  if (statusType === "IT" || /transit|arrived|departed|connected/.test(normalized)) return 2;
+  if (statusType === "PU" || /picked up|pick.?up/.test(normalized)) return 1;
+  return /manifest|booked|pre-transit/.test(normalized) ? 0 : -1;
+};
 const progressMessage = (status: string) => ({ "Manifested": "Shipment details were registered with Delhivery.", "Picked up": "Delhivery has collected the shipment.", "Dispatched": "Shipment has been dispatched and is moving through the Delhivery network.", "In Transit": "Shipment is moving through the Delhivery network.", "In transit": "Shipment is moving through the Delhivery network.", "Out for Delivery": "Shipment is out for delivery to the destination.", "Delivered": "Shipment was delivered to the recipient." }[status] || "Waiting for the latest carrier update.");
 
 export default function OrderDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -39,7 +46,7 @@ export default function OrderDetail({ params }: { params: Promise<{ id: string }
 
 function ShipmentCard({ shipment }: { shipment: Record<string, unknown> }) {
   const status = String(shipment.status || "Tracking unavailable");
-  const currentStage = stageIndex(status);
+  const currentStage = stageIndex(status, String(shipment.status_type || ""));
   const carrier = String(shipment.carrier || "Delhivery");
   const trackingUrl = typeof shipment.tracking_url === "string" ? shipment.tracking_url : "";
   const hasInternalTracking = Boolean(shipment.status || shipment.status_at);

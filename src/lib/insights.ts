@@ -63,7 +63,7 @@ export async function getOrderDetail(orderId: string) {
 
 export async function getTracking(waybill: string) {
   const [shipmentRows, eventRows] = await Promise.all([
-    client().query({ query: `WITH shipments AS (${shipmentUnion}) SELECT s.order_id,s.waybill,s.carrier,s.status,s.status_type,s.status_at,s.destination,o.order_name,s.expected_delivery_date FROM shipments s LEFT JOIN ${tables.orders} o ON o.order_id=s.order_id WHERE s.waybill=@waybill QUALIFY ROW_NUMBER() OVER (PARTITION BY s.carrier, s.waybill ORDER BY s.status_at DESC) = 1 LIMIT 1`, params: { waybill } }),
+    client().query({ query: `WITH shipments AS (${shipmentUnion}) SELECT s.order_id,s.waybill,s.carrier,s.status,s.status_type,s.status_code,s.status_at,s.destination,o.order_name,s.expected_delivery_date FROM shipments s LEFT JOIN ${tables.orders} o ON o.order_id=s.order_id WHERE s.waybill=@waybill QUALIFY ROW_NUMBER() OVER (PARTITION BY s.carrier, s.waybill ORDER BY s.status_at DESC) = 1 ORDER BY s.status_at DESC LIMIT 1`, params: { waybill } }),
     client().query({ query: `WITH events AS (SELECT 'Delhivery' AS carrier,waybill,status,status_type,status_code,event_at,location,instructions,synced_at FROM ${tables.events} UNION ALL SELECT 'BlueDart',waybill,status,status_type,status_code,event_at,location,instructions,synced_at FROM ${tables.blueDartEvents}) SELECT waybill,carrier,status,status_type,status_code,event_at,location,instructions,synced_at FROM events WHERE waybill=@waybill ORDER BY event_at DESC, synced_at DESC`, params: { waybill } }),
   ]);
   const shipment = (shipmentRows[0] as Array<Record<string, unknown>>)[0] || null;

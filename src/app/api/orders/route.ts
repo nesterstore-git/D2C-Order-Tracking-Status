@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
       query: search.get("query") || undefined,
       fulfillment: search.get("fulfillment") || undefined,
       delivery: search.get("delivery") || undefined,
+      carrier: search.get("carrier") || undefined,
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
       limit,

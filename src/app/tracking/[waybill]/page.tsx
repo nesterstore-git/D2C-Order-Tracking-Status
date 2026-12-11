@@ -16,15 +16,24 @@ const fmtExpectedDelivery = (input: unknown) => {
   const date = new Date(`${dateValue}T00:00:00+05:30`);
   return dateValue && !Number.isNaN(date.getTime()) ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }).format(date) : "—";
 };
-const stageIndex = (status: string) => ({ "Manifested": 0, "Picked up": 1, "Dispatched": 2, "In Transit": 2, "In transit": 2, "Out for Delivery": 3, "Delivered": 4 }[status] ?? -1);
+const stageIndex = (status: string, statusType: string, statusCode: string) => {
+  const normalized = `${status} ${statusCode}`.toLowerCase();
+  if (statusType === "DL" || /delivered/.test(normalized)) return 4;
+  if (statusType === "OF" || /out for delivery/.test(normalized)) return 3;
+  if (statusType === "IT" || /transit|arrived|departed|connected/.test(normalized)) return 2;
+  if (statusType === "PU" || /picked up|pick.?up/.test(normalized)) return 1;
+  if (/manifest|booked|pre-transit/.test(normalized)) return 0;
+  return -1;
+};
 const dayKey = (input: unknown) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(value(input)));
 const progressMessage = (status: string) => ({ "Manifested": "Shipment details were registered with Delhivery.", "Picked up": "Delhivery has collected the shipment.", "Dispatched": "Shipment has been dispatched and is moving through the Delhivery network.", "In Transit": "Shipment is moving through the Delhivery network.", "In transit": "Shipment is moving through the Delhivery network.", "Out for Delivery": "Shipment is out for delivery to the destination.", "Delivered": "Shipment was delivered to the recipient." }[status] || "Waiting for the latest carrier update.");
 
 function timelineTone(event: TrackingRecord, index: number) {
   const status = value(event.status).toLowerCase();
+  const statusType = value(event.status_type);
   const instructions = value(event.instructions).toLowerCase();
-  if (status === "delivered") return "complete";
-  if (index === 0 || ["picked up", "out for delivery"].includes(status) || /shipment (picked up|received at facility)|manifest/.test(instructions)) return "active";
+  if (statusType === "DL" || /delivered/.test(status)) return "complete";
+  if (index === 0 || ["IT", "OF", "PU"].includes(statusType) || ["picked up", "out for delivery"].includes(status) || /shipment (picked up|received at facility)|manifest/.test(instructions)) return "active";
   return "neutral";
 }
 
@@ -40,13 +49,13 @@ export default function TrackingPage({ params }: { params: Promise<{ waybill: st
   const shipment = data?.shipment;
   const events = data?.events || [];
   const status = value(shipment?.status);
-  const currentStage = useMemo(() => stageIndex(status), [status]);
+  const currentStage = useMemo(() => stageIndex(status, value(shipment?.status_type), value(shipment?.status_code)), [shipment?.status_code, shipment?.status_type, status]);
   const timelineEvents = useMemo(() => {
-    const timestamps = new Set<string>();
+    const eventKeys = new Set<string>();
     return events.filter((event) => {
-      const timestamp = value(event.event_at);
-      if (!timestamp || timestamps.has(timestamp)) return false;
-      timestamps.add(timestamp);
+      const key = [value(event.event_at), value(event.status), value(event.status_code), value(event.location), value(event.instructions)].join("|");
+      if (!value(event.event_at) || eventKeys.has(key)) return false;
+      eventKeys.add(key);
       return true;
     });
   }, [events]);
@@ -85,7 +94,7 @@ export default function TrackingPage({ params }: { params: Promise<{ waybill: st
           <Info label="Destination" value={value(shipment?.destination) || "—"} note="Carrier destination" />
           <Info label="Current status" value={status || "Loading…"} note={value(shipment?.status_code) || "No status code"} />
           <Info label="Last update" value={shipment?.status_at ? fmt(shipment.status_at) : "—"} note={value(shipment?.status_type) || "Tracking event"} />
-          <Info label="Expected delivery" value={fmtExpectedDelivery(shipment?.expected_delivery_date)} note="Delhivery estimate" />
+          <Info label="Expected delivery" value={fmtExpectedDelivery(shipment?.expected_delivery_date)} note="Carrier estimate" />
         </section>
         <section className="tracking-progress-card"><div className="progress-card-header"><div><div className="progress-reference"><span className="carrier">Delhivery</span><strong>Shipment {value(shipment?.order_name) || value(shipment?.order_id) || "—"}</strong></div><code>{waybill}</code></div><span className={`progress-status ${status === "Delivered" ? "complete" : ""}`}>{status || "Awaiting update"}</span></div><div className="tracking-progress">{stages.map((stage, index) => <div className={index <= currentStage ? "done" : ""} key={stage}><i>{index <= currentStage ? "✓" : ""}</i><strong>{stage}</strong></div>)}</div><p className="progress-update"><b>Current update:</b> {progressMessage(status)}{shipment?.status_at ? ` Updated ${fmt(shipment.status_at)}.` : ""}</p></section>
         <section className="tracking-grid"><article className="tracking-history"><div className="section-heading"><h2>Scan history</h2><span>{timelineEvents.length} event{timelineEvents.length === 1 ? "" : "s"}</span></div>{timelineEvents.length ? <div className="scan-timeline">{eventDays.map((dayEvents, dayIndex) => <section className="scan-day" key={dayEvents[0]?.event_at ? dayKey(dayEvents[0].event_at) : `unknown-${dayIndex}`}><div className="scan-day-heading"><strong>{dayEvents[0]?.event_at ? fmtDay(dayEvents[0].event_at) : "Unknown date"}</strong><span>{dayEvents.length} scan{dayEvents.length === 1 ? "" : "s"}</span></div>{dayEvents.map((event, index) => <div className="timeline-event" key={`${value(event.event_at)}-${index}`}><time>{event.event_at ? fmtTime(event.event_at) : "—"}</time><span className={`timeline-node ${timelineTone(event, timelineEvents.indexOf(event))}`} /><div><strong>{value(event.status) || "Shipment update"}</strong><p>{value(event.location) || "Location unavailable"}</p>{value(event.instructions) && <small>{value(event.instructions)}</small>}</div></div>)}</section>)}</div> : <p className="empty-history">No scan history is available for this shipment.</p>}</article>

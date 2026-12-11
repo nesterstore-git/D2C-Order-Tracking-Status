@@ -26,7 +26,7 @@ function bigQuery() {
   return new BigQuery({ projectId: process.env.GCP_PROJECT_ID || "nesterstore", credentials: JSON.parse(rawCredentials) });
 }
 
-export async function getOrders(filters: { query?: string; fulfillment?: string; delivery?: string; fromDate?: string; toDate?: string; limit: number; offset: number }): Promise<OrdersPage> {
+export async function getOrders(filters: { query?: string; fulfillment?: string; delivery?: string; carrier?: string; fromDate?: string; toDate?: string; limit: number; offset: number }): Promise<OrdersPage> {
   const sql = `
     WITH shipments AS (
       SELECT 'Delhivery' AS carrier, waybill, order_id, status, destination, status_at, JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date
@@ -52,12 +52,13 @@ export async function getOrders(filters: { query?: string; fulfillment?: string;
     LEFT JOIN latest_shipments s ON s.order_id = o.order_id
     WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.waybill LIKE CONCAT('%', @query, '%')))
       AND (@fulfillment = 'ALL' OR o.fulfillment_status = @fulfillment)
+      AND (@carrier = 'ALL' OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.carrier = @carrier))
       AND (@delivery = 'ALL' OR COALESCE(s.shipment.status, 'NOT_SHIPPED') = @delivery)
       AND (@from_date = '' OR DATE(o.created_at, 'Asia/Kolkata') >= DATE(@from_date))
       AND (@to_date = '' OR DATE(o.created_at, 'Asia/Kolkata') <= DATE(@to_date))
     ORDER BY o.created_at DESC
     LIMIT @limit OFFSET @offset`;
-  const [rows] = await bigQuery().query({ query: sql, params: { query: filters.query || "", fulfillment: filters.fulfillment || "ALL", delivery: filters.delivery || "ALL", from_date: filters.fromDate || "", to_date: filters.toDate || "", limit: filters.limit, offset: filters.offset } });
+  const [rows] = await bigQuery().query({ query: sql, params: { query: filters.query || "", fulfillment: filters.fulfillment || "ALL", delivery: filters.delivery || "ALL", carrier: filters.carrier || "ALL", from_date: filters.fromDate || "", to_date: filters.toDate || "", limit: filters.limit, offset: filters.offset } });
   const rawOrders = rows as RawOrder[];
   return { total: rawOrders[0]?.total_count || 0, orders: rawOrders.map((row): Order => ({
     id: row.id,
