@@ -15,6 +15,9 @@ const stageIndex = (status: string, statusType: string) => {
   return /manifest|booked|pre-transit/.test(normalized) ? 0 : -1;
 };
 const progressMessage = (status: string) => ({ "Manifested": "Shipment details were registered with Delhivery.", "Picked up": "Delhivery has collected the shipment.", "Dispatched": "Shipment has been dispatched and is moving through the Delhivery network.", "In Transit": "Shipment is moving through the Delhivery network.", "In transit": "Shipment is moving through the Delhivery network.", "Out for Delivery": "Shipment is out for delivery to the destination.", "Delivered": "Shipment was delivered to the recipient." }[status] || "Waiting for the latest carrier update.");
+type Customer = { name: string | null; email: string | null; phone: string | null; address: string | null };
+type OrderItem = { title: string; variant_title: string | null; sku: string | null; quantity: number; unit_price: string | null; line_total: string | null; currency_code: string | null };
+const money = (amount: string | null, currency: string | null) => amount ? new Intl.NumberFormat("en-IN", { style: "currency", currency: currency || "INR", maximumFractionDigits: 2 }).format(Number(amount)) : "—";
 
 export default function OrderDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -35,11 +38,14 @@ export default function OrderDetail({ params }: { params: Promise<{ id: string }
 
   const order = data?.order as Record<string, unknown> | undefined;
   const shipments = data?.shipments as Array<Record<string, unknown>> | undefined;
+  const customer = data?.customer as Customer | undefined;
+  const items = data?.items as OrderItem[] | undefined;
 
   return <main className="shell"><AppSidebar active="orders" /><section className="detail-page">
     <div className="breadcrumbs"><a href="/orders">Orders</a><span>›</span><b>{String(order?.order_name || "…")}</b></div>
     <header><div><h1>Order {String(order?.order_name || "Loading…")}</h1><span className="detail-status">{String(order?.fulfillment_status || "").replaceAll("_", " ")}</span></div><div className="detail-actions"><button onClick={() => navigator.clipboard.writeText(String(order?.order_name || ""))}>Copy order number</button><a className="outline-link" href="/orders">Back to orders</a></div></header>
     <section className="summary-grid"><Info label="Placed" value={order?.created_at ? fmt(order.created_at) : "—"} /><Info label="Shipments" value={String(shipments?.length || 0)} note="Carrier tracking" /><Info label="Delivery" value={`${shipments?.filter((shipment) => ["Delivered", "SHIPMENT DELIVERED"].includes(String(shipment.status))).length || 0} of ${shipments?.length || 0} delivered`} note="Live shipment status" /><Info label="Fulfillment" value={String(order?.fulfillment_status || "—").replaceAll("_", " ")} /></section>
+    <section className="order-information-grid"><CustomerCard customer={customer} /><ProductsCard items={items || []} /></section>
     <div className="detail-layout"><section><h2>Shipments ({shipments?.length || 0})</h2>{shipments?.length ? shipments.map((shipment) => <ShipmentCard key={String(shipment.waybill)} shipment={shipment} />) : <article className="empty-shipment"><strong>No shipment yet</strong><p>This order is waiting to be fulfilled. Tracking will appear here once a carrier shipment is created.</p></article>}</section><aside className="details-aside"><h2>Delivery details</h2><p><span>Destination</span>{shipments?.[0]?.destination ? String(shipments[0].destination) : "Not available"}</p><p><span>Payment</span>{String(order?.financial_status || "—").replaceAll("_", " ")}</p><p><span>Tracking numbers</span>{String(order?.tracking_numbers || "—")}</p><p><span>Order ID</span>{id}</p></aside></div>
   </section></main>;
 }
@@ -54,3 +60,6 @@ function ShipmentCard({ shipment }: { shipment: Record<string, unknown> }) {
 }
 
 function Info({ label, value, note }: { label: string; value: string; note?: string }) { return <article className="info-card"><small>{label}</small><strong>{value}</strong>{note && <span>{note}</span>}</article>; }
+
+function CustomerCard({ customer }: { customer?: Customer }) { return <article className="order-information-card"><h2>Customer information</h2>{customer?.name || customer?.email || customer?.phone || customer?.address ? <dl><div><dt>Name</dt><dd>{customer.name || "—"}</dd></div><div><dt>Email</dt><dd>{customer.email || "—"}</dd></div><div><dt>Phone</dt><dd>{customer.phone || "—"}</dd></div><div><dt>Shipping address</dt><dd>{customer.address || "—"}</dd></div></dl> : <p>No customer information is available for this order.</p>}</article>; }
+function ProductsCard({ items }: { items: OrderItem[] }) { return <article className="order-information-card"><div className="order-information-heading"><h2>Products</h2><span>{items.length} item{items.length === 1 ? "" : "s"}</span></div>{items.length ? <div className="product-list">{items.map((item) => <div key={`${item.sku}-${item.title}`}><div><strong>{item.title}</strong><small>{[item.variant_title, item.sku].filter(Boolean).join(" · ") || "Standard"}</small></div><span>Qty {item.quantity}</span><b>{money(item.line_total || item.unit_price, item.currency_code)}</b></div>)}</div> : <p>Product details will appear after the next Shopify order sync.</p>}</article>; }

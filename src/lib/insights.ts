@@ -15,6 +15,21 @@ const shipmentUnion = `
   SELECT 'BlueDart', waybill, order_id, status, status_type, status_code, status_at, destination, CAST(estimated_delivery AS STRING)
   FROM ${tables.blueDartShipments}`;
 
+type Customer = { name: string | null; email: string | null; phone: string | null; address: string | null };
+
+function customerFromPayload(payload: unknown): Customer {
+  if (typeof payload !== "string") return { name: null, email: null, phone: null, address: null };
+  try {
+    const order = JSON.parse(payload) as { customer?: { firstName?: string; lastName?: string; email?: string; phone?: string }; shippingAddress?: { name?: string; address1?: string; address2?: string; city?: string; province?: string; zip?: string; country?: string; phone?: string } };
+    const customer = order.customer;
+    const address = order.shippingAddress;
+    const name = address?.name || [customer?.firstName, customer?.lastName].filter(Boolean).join(" ") || null;
+    return { name, email: customer?.email || null, phone: address?.phone || customer?.phone || null, address: address ? [address.address1, address.address2, address.city, address.province, address.zip, address.country].filter(Boolean).join(", ") || null : null };
+  } catch {
+    return { name: null, email: null, phone: null, address: null };
+  }
+}
+
 export async function getDashboard() {
   const sql = `WITH shipments AS (${shipmentUnion}), latest_by_waybill AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1), latest AS (SELECT order_id, ARRAY_AGG(STRUCT(waybill,carrier,status,destination,status_at,expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] shipment, COUNT(DISTINCT CONCAT(carrier, ':', waybill)) shipment_count FROM latest_by_waybill GROUP BY order_id), base AS (SELECT o.order_id,o.order_name,o.created_at,o.fulfillment_status,l.shipment,l.shipment_count FROM ${tables.orders} o LEFT JOIN latest l ON l.order_id=o.order_id WHERE DATE(o.created_at,'Asia/Kolkata') BETWEEN DATE_SUB(CURRENT_DATE('Asia/Kolkata'), INTERVAL 6 DAY) AND CURRENT_DATE('Asia/Kolkata')) SELECT * FROM base ORDER BY created_at DESC`;
   const [rows] = await client().query({ query: sql });
@@ -47,10 +62,11 @@ export async function getDeliveryDelays() {
 }
 
 export async function getOrderDetail(orderId: string) {
-  const [orderRows, shipmentRows, trackingRows] = await Promise.all([
-    client().query({ query: `SELECT order_id,order_name,created_at,financial_status,fulfillment_status,tracking_numbers FROM ${tables.orders} WHERE order_id=@orderId LIMIT 1`, params: { orderId } }),
+  const [orderRows, shipmentRows, trackingRows, itemRows] = await Promise.all([
+    client().query({ query: `SELECT order_id,order_name,created_at,financial_status,fulfillment_status,tracking_numbers,raw_payload FROM ${tables.orders} WHERE order_id=@orderId LIMIT 1`, params: { orderId } }),
     client().query({ query: `WITH shipments AS (${shipmentUnion}) SELECT waybill,carrier,status,status_type,status_at,destination,expected_delivery_date FROM shipments WHERE order_id=@orderId QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1 ORDER BY status_at DESC`, params: { orderId } }),
     client().query({ query: `SELECT DISTINCT JSON_VALUE(tracking, '$.number') AS waybill, JSON_VALUE(tracking, '$.company') AS carrier, JSON_VALUE(tracking, '$.url') AS tracking_url FROM ${tables.orders}, UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.fulfillments')) AS fulfillment, UNNEST(JSON_QUERY_ARRAY(fulfillment, '$.trackingInfo')) AS tracking WHERE order_id=@orderId AND JSON_VALUE(tracking, '$.number') IS NOT NULL`, params: { orderId } }),
+    client().query({ query: "SELECT title,variant_title,sku,quantity,unit_price,line_total,currency_code FROM `nesterstore.d2c_tracker.shopify_order_items` WHERE order_id=@orderId ORDER BY title", params: { orderId } }),
   ]);
   const order = (orderRows[0] as Array<Record<string, unknown>>)[0];
   if (!order) return null;
@@ -58,7 +74,7 @@ export async function getOrderDetail(orderId: string) {
   const tracking = trackingRows[0] as Array<{ waybill: string; carrier: string | null; tracking_url: string | null }>;
   const shipmentByWaybill = new Map(shipments.map((shipment) => [shipment.waybill, shipment]));
   const orderedShipments = tracking.map(({ waybill, carrier, tracking_url }) => ({ ...shipmentByWaybill.get(waybill), waybill, carrier: shipmentByWaybill.get(waybill)?.carrier || carrier || "Carrier", tracking_url })).concat(shipments.filter((shipment) => !tracking.some(({ waybill }) => waybill === shipment.waybill)).map((shipment) => ({ ...shipment, tracking_url: null })));
-  return { order, shipments: orderedShipments };
+  return { order, customer: customerFromPayload(order.raw_payload), items: itemRows[0], shipments: orderedShipments };
 }
 
 export async function getTracking(waybill: string) {
