@@ -6,20 +6,18 @@ export type Order = {
   placedAt: string;
   fulfillment: string;
   trackingNumber: string | null;
+  carrier: string | null;
   deliveryStatus: string | null;
   expectedDeliveryDate: string | null;
   destination: string | null;
   shipmentCount: number;
 };
 
-export type OrdersPage = {
-  orders: Order[];
-  total: number;
-};
+export type OrdersPage = { orders: Order[]; total: number; };
 
 type RawOrder = {
   id: string; number: string; placed_at: { value?: string } | string; fulfillment: string;
-  tracking_number: string | null; delivery_status: string | null; expected_delivery_date: string | null; destination: string | null; shipment_count: number; total_count: number;
+  tracking_number: string | null; carrier: string | null; delivery_status: string | null; expected_delivery_date: string | null; destination: string | null; shipment_count: number; total_count: number;
 };
 
 function bigQuery() {
@@ -30,20 +28,29 @@ function bigQuery() {
 
 export async function getOrders(filters: { query?: string; fulfillment?: string; delivery?: string; fromDate?: string; toDate?: string; limit: number; offset: number }): Promise<OrdersPage> {
   const sql = `
-    WITH latest_shipments AS (
-      SELECT order_id,
-        ARRAY_AGG(STRUCT(waybill, status, destination, status_at, JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] AS shipment,
-        COUNT(*) AS shipment_count
+    WITH shipments AS (
+      SELECT 'Delhivery' AS carrier, waybill, order_id, status, destination, status_at, JSON_VALUE(raw_payload, '$.ExpectedDeliveryDate') AS expected_delivery_date
       FROM \`nesterstore.d2c_tracker.delhivery_shipments\`
+      UNION ALL
+      SELECT 'BlueDart', waybill, order_id, status, destination, status_at, CAST(estimated_delivery AS STRING)
+      FROM \`nesterstore.d2c_tracker.bluedart_shipments\`
+    ), latest_by_waybill AS (
+      SELECT * FROM shipments
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1
+    ), latest_shipments AS (
+      SELECT order_id,
+        ARRAY_AGG(STRUCT(waybill, carrier, status, destination, status_at, expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] AS shipment,
+        COUNT(DISTINCT CONCAT(carrier, ':', waybill)) AS shipment_count
+      FROM latest_by_waybill
       GROUP BY order_id
     )
     SELECT o.order_id AS id, o.order_name AS number, o.created_at AS placed_at,
-      COUNT(*) OVER() AS total_count, o.fulfillment_status AS fulfillment, s.shipment.waybill AS tracking_number,
+      COUNT(*) OVER() AS total_count, o.fulfillment_status AS fulfillment, s.shipment.waybill AS tracking_number, s.shipment.carrier,
       s.shipment.status AS delivery_status, s.shipment.expected_delivery_date AS expected_delivery_date, s.shipment.destination AS destination,
       COALESCE(s.shipment_count, 0) AS shipment_count
     FROM \`nesterstore.d2c_tracker.shopify_orders\` o
     LEFT JOIN latest_shipments s ON s.order_id = o.order_id
-    WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR COALESCE(s.shipment.waybill, '') LIKE CONCAT('%', @query, '%'))
+    WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.waybill LIKE CONCAT('%', @query, '%')))
       AND (@fulfillment = 'ALL' OR o.fulfillment_status = @fulfillment)
       AND (@delivery = 'ALL' OR COALESCE(s.shipment.status, 'NOT_SHIPPED') = @delivery)
       AND (@from_date = '' OR DATE(o.created_at, 'Asia/Kolkata') >= DATE(@from_date))
@@ -58,6 +65,7 @@ export async function getOrders(filters: { query?: string; fulfillment?: string;
     placedAt: typeof row.placed_at === "string" ? row.placed_at : row.placed_at.value || "",
     fulfillment: row.fulfillment,
     trackingNumber: row.tracking_number,
+    carrier: row.carrier,
     deliveryStatus: row.delivery_status,
     expectedDeliveryDate: row.expected_delivery_date,
     destination: row.destination,

@@ -76,13 +76,13 @@ export default function TrackingPage({ params }: { params: Promise<{ waybill: st
     <section className="tracking-content">
       <div className="tracking-breadcrumbs"><a href="/orders">Orders</a><span>›</span><a href={`/orders/${value(shipment?.order_id)}`}>{value(shipment?.order_id) || "Order"}</a><span>›</span><b>Tracking {waybill}</b></div>
       <header className="tracking-header">
-        <div><div className="tracking-kicker"><span className="status-pill">Delhivery</span><span className="current-label">Shipment {value(shipment?.order_id) || "—"}</span></div><h1>{waybill}</h1><p>{shipment?.status_at ? `Updated ${fmt(shipment.status_at)}` : "Loading shipment details…"}</p></div>
-        <div className="tracking-actions"><button onClick={() => navigator.clipboard.writeText(waybill)}>Copy tracking number</button><a href={`https://www.delhivery.com/track/package/${waybill}`} target="_blank" rel="noreferrer">Open on Delhivery</a></div>
+        <div><div className="tracking-kicker"><span className="status-pill">{value(shipment?.carrier) || "Carrier"}</span><span className="current-label">Shipment {value(shipment?.order_id) || "—"}</span></div><h1>{waybill}</h1><p>{shipment?.status_at ? `Updated ${fmt(shipment.status_at)}` : "Loading shipment details…"}</p></div>
+        <div className="tracking-actions"><button onClick={() => navigator.clipboard.writeText(waybill)}>Copy tracking number</button>{value(shipment?.carrier) === "Delhivery" && <a href={`https://www.delhivery.com/track/package/${waybill}`} target="_blank" rel="noreferrer">Open on Delhivery</a>}</div>
       </header>
       {data?.error ? <div className="error-panel">{data.error}</div> : <>
         <section className="tracking-summary">
           <Info label="Order" value={value(shipment?.order_id) || "—"} note="Shopify order ID" />
-          <Info label="Destination" value={value(shipment?.destination) || "—"} note="Delhivery destination" />
+          <Info label="Destination" value={value(shipment?.destination) || "—"} note="Carrier destination" />
           <Info label="Current status" value={status || "Loading…"} note={value(shipment?.status_code) || "No status code"} />
           <Info label="Last update" value={shipment?.status_at ? fmt(shipment.status_at) : "—"} note={value(shipment?.status_type) || "Tracking event"} />
           <Info label="Expected delivery" value={fmtExpectedDelivery(shipment?.expected_delivery_date)} note="Delhivery estimate" />
