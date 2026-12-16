@@ -58,11 +58,47 @@ export async function getDashboard() {
 }
 
 export async function getDeliveryDelays() {
-  const sql = `WITH shipments AS (${shipmentUnion}), latest AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1) SELECT o.order_id,o.order_name,l.carrier,l.waybill,l.status,l.destination,l.status_at,l.expected_delivery_date,DATE_DIFF(CURRENT_DATE('Asia/Kolkata'), SAFE_CAST(SUBSTR(l.expected_delivery_date, 1, 10) AS DATE), DAY) AS delay_days FROM ${tables.orders} o JOIN latest l ON l.order_id=o.order_id WHERE LOWER(l.status_code) != 'delivered' AND LOWER(l.status) != 'delivered' AND LOWER(l.status) != 'shipment delivered' AND SAFE_CAST(SUBSTR(l.expected_delivery_date, 1, 10) AS DATE) <= DATE_ADD(CURRENT_DATE('Asia/Kolkata'), INTERVAL 1 DAY) ORDER BY delay_days DESC,l.status_at DESC LIMIT 100`;
+  const sql = `WITH shipments AS (${shipmentUnion}), latest AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1) SELECT o.order_id,o.order_name,l.carrier,l.waybill,l.status,l.destination,l.status_at,l.expected_delivery_date,DATE_DIFF(CURRENT_DATE('Asia/Kolkata'), SAFE_CAST(SUBSTR(l.expected_delivery_date, 1, 10) AS DATE), DAY) AS delay_days FROM ${tables.orders} o JOIN latest l ON l.order_id=o.order_id WHERE o.order_name != '#1532' AND LOWER(l.status_code) != 'delivered' AND LOWER(l.status) != 'delivered' AND LOWER(l.status) != 'shipment delivered' AND SAFE_CAST(SUBSTR(l.expected_delivery_date, 1, 10) AS DATE) <= DATE_ADD(CURRENT_DATE('Asia/Kolkata'), INTERVAL 1 DAY) ORDER BY delay_days DESC,l.status_at DESC LIMIT 100`;
   const [rows] = await client().query({ query: sql });
   const shipments = (rows as Array<{ order_id: string; order_name: string; carrier: string; waybill: string; status: string; destination: string; status_at: { value?: string } | string; expected_delivery_date: string; delay_days: number }>).map((shipment) => ({ ...shipment, statusAt: typeof shipment.status_at === "string" ? shipment.status_at : shipment.status_at?.value || "", delayDays: Number(shipment.delay_days) }));
   const overdue = shipments.filter((shipment) => shipment.delayDays > 0);
-  return { summary: { total: overdue.length, critical: overdue.filter((shipment) => shipment.delayDays >= 3).length, warning: overdue.filter((shipment) => shipment.delayDays >= 1 && shipment.delayDays < 3).length, dueToday: shipments.filter((shipment) => shipment.delayDays === 0).length, averageDelay: overdue.length ? Math.round(overdue.reduce((total, shipment) => total + shipment.delayDays, 0) / overdue.length * 10) / 10 : 0 }, shipments };
+  const weightedAverageDelay = overdue.length ? Math.round(overdue.reduce((total, shipment) => total + shipment.delayDays, 0) / overdue.length * 10) / 10 : 0;
+  return { summary: { total: overdue.length, critical: overdue.filter((shipment) => shipment.delayDays >= 3).length, warning: overdue.filter((shipment) => shipment.delayDays >= 1 && shipment.delayDays < 3).length, dueToday: shipments.filter((shipment) => shipment.delayDays === 0).length, weightedAverageDelay }, shipments };
+}
+
+export async function getOrdersAnalytics(fromDate: string, toDate: string) {
+  const sql = `WITH filtered_orders AS (
+    SELECT order_id,order_name,created_at,fulfillment_status,financial_status
+    FROM ${tables.orders}
+    WHERE DATE(created_at, 'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate)
+  ), shipments AS (${shipmentUnion}), latest_shipments AS (
+    SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1
+  ), order_shipments AS (
+    SELECT s.* FROM latest_shipments s JOIN filtered_orders o ON o.order_id=s.order_id
+  ), item_totals AS (
+    SELECT i.order_id, SUM(i.quantity) units, SUM(COALESCE(i.line_total, i.unit_price * i.quantity, 0)) revenue
+    FROM \`nesterstore.d2c_tracker.shopify_order_items\` i JOIN filtered_orders o ON o.order_id=i.order_id GROUP BY i.order_id
+  ) SELECT
+    (SELECT COUNT(*) FROM filtered_orders) AS total_orders,
+    (SELECT COUNTIF(fulfillment_status='FULFILLED') FROM filtered_orders) AS fulfilled_orders,
+    (SELECT COUNTIF(fulfillment_status='UNFULFILLED') FROM filtered_orders) AS unfulfilled_orders,
+    (SELECT COUNTIF(fulfillment_status='ON_HOLD') FROM filtered_orders) AS on_hold_orders,
+    (SELECT COALESCE(SUM(units),0) FROM item_totals) AS units_sold,
+    (SELECT COALESCE(SUM(revenue),0) FROM item_totals) AS revenue,
+    (SELECT COUNT(*) FROM order_shipments) AS tracked_shipments,
+    (SELECT COUNTIF(LOWER(status_code)='delivered' OR LOWER(status) IN ('delivered','shipment delivered')) FROM order_shipments) AS delivered_shipments,
+    (SELECT COUNTIF(NOT (LOWER(status_code)='delivered' OR LOWER(status) IN ('delivered','shipment delivered'))) FROM order_shipments) AS active_shipments,
+    (SELECT COUNTIF(SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE) < DATE(status_at,'Asia/Kolkata')) FROM order_shipments WHERE LOWER(status_code)='delivered' OR LOWER(status) IN ('delivered','shipment delivered')) AS late_delivered_shipments,
+    (SELECT COUNTIF(SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE) < CURRENT_DATE('Asia/Kolkata') AND NOT (LOWER(status_code)='delivered' OR LOWER(status) IN ('delivered','shipment delivered'))) FROM order_shipments) AS overdue_shipments`;
+  const [summaryRows, trendRows, productRows, destinationRows, carrierRows, delayedRows] = await Promise.all([
+    client().query({ query: sql, params: { fromDate, toDate } }),
+    client().query({ query: `WITH daily_orders AS (SELECT DATE(created_at,'Asia/Kolkata') AS order_day,COUNT(*) AS orders FROM ${tables.orders} WHERE DATE(created_at,'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate) GROUP BY order_day) SELECT FORMAT_DATE('%d %b', order_day) AS label,orders FROM daily_orders ORDER BY order_day`, params: { fromDate, toDate } }),
+    client().query({ query: `SELECT title,SUM(quantity) AS units,SUM(COALESCE(line_total,unit_price * quantity,0)) AS revenue,currency_code FROM \`nesterstore.d2c_tracker.shopify_order_items\` WHERE order_id IN (SELECT order_id FROM ${tables.orders} WHERE DATE(created_at,'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate)) GROUP BY title,currency_code ORDER BY revenue DESC LIMIT 5`, params: { fromDate, toDate } }),
+    client().query({ query: `WITH shipments AS (${shipmentUnion}), latest AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier,waybill ORDER BY status_at DESC)=1) SELECT COALESCE(NULLIF(destination,''),'Unknown') AS destination,COUNT(*) AS shipments FROM latest WHERE order_id IN (SELECT order_id FROM ${tables.orders} WHERE DATE(created_at,'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate)) GROUP BY destination ORDER BY shipments DESC LIMIT 5`, params: { fromDate, toDate } }),
+    client().query({ query: `WITH shipments AS (${shipmentUnion}), latest AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier,waybill ORDER BY status_at DESC)=1) SELECT carrier,COUNT(*) AS shipments,COUNTIF(LOWER(status_code)='delivered' OR LOWER(status) IN ('delivered','shipment delivered')) AS delivered FROM latest WHERE order_id IN (SELECT order_id FROM ${tables.orders} WHERE DATE(created_at,'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate)) GROUP BY carrier ORDER BY shipments DESC`, params: { fromDate, toDate } }),
+    client().query({ query: `WITH shipments AS (${shipmentUnion}), latest AS (SELECT * FROM shipments QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier,waybill ORDER BY status_at DESC)=1), scoped AS (SELECT o.order_id,o.order_name,l.carrier,l.waybill,l.status,l.destination,l.status_at,l.expected_delivery_date,LOWER(l.status_code)='delivered' OR LOWER(l.status) IN ('delivered','shipment delivered') AS delivered FROM latest l JOIN ${tables.orders} o ON o.order_id=l.order_id WHERE DATE(o.created_at,'Asia/Kolkata') BETWEEN DATE(@fromDate) AND DATE(@toDate)) SELECT order_id,order_name,carrier,waybill,status,destination,expected_delivery_date,status_at,IF(delivered,DATE_DIFF(DATE(status_at,'Asia/Kolkata'),SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE),DAY),DATE_DIFF(CURRENT_DATE('Asia/Kolkata'),SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE),DAY)) AS delay_days,IF(delivered,'Late delivered','Currently overdue') AS delay_type FROM scoped WHERE SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE) IS NOT NULL AND ((delivered AND DATE(status_at,'Asia/Kolkata') > SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE)) OR (NOT delivered AND CURRENT_DATE('Asia/Kolkata') > SAFE_CAST(SUBSTR(expected_delivery_date,1,10) AS DATE))) ORDER BY delay_days DESC,status_at DESC LIMIT 100`, params: { fromDate, toDate } }),
+  ]);
+  return { summary: summaryRows[0][0], trend: trendRows[0], products: productRows[0], destinations: destinationRows[0], carriers: carrierRows[0], delayedOrders: delayedRows[0] };
 }
 
 export async function getOrderDetail(orderId: string) {
