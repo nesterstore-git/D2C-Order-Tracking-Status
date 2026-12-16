@@ -17,6 +17,10 @@ const shipmentUnion = `
 
 type Customer = { name: string | null; email: string | null; phone: string | null; address: string | null };
 
+function isMissingOrderItemsTable(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: number }).code === 404 && "message" in error && typeof (error as { message?: unknown }).message === "string" && (error as { message: string }).message.includes("shopify_order_items");
+}
+
 function customerFromPayload(payload: unknown): Customer {
   if (typeof payload !== "string") return { name: null, email: null, phone: null, address: null };
   try {
@@ -62,11 +66,15 @@ export async function getDeliveryDelays() {
 }
 
 export async function getOrderDetail(orderId: string) {
+  const itemQuery = client().query({ query: "SELECT title,variant_title,sku,quantity,unit_price,line_total,currency_code FROM `nesterstore.d2c_tracker.shopify_order_items` WHERE order_id=@orderId ORDER BY title", params: { orderId } }).catch((error: unknown) => {
+    if (isMissingOrderItemsTable(error)) return [[]];
+    throw error;
+  });
   const [orderRows, shipmentRows, trackingRows, itemRows] = await Promise.all([
     client().query({ query: `SELECT order_id,order_name,created_at,financial_status,fulfillment_status,tracking_numbers,raw_payload FROM ${tables.orders} WHERE order_id=@orderId LIMIT 1`, params: { orderId } }),
     client().query({ query: `WITH shipments AS (${shipmentUnion}) SELECT waybill,carrier,status,status_type,status_at,destination,expected_delivery_date FROM shipments WHERE order_id=@orderId QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1 ORDER BY status_at DESC`, params: { orderId } }),
     client().query({ query: `SELECT DISTINCT JSON_VALUE(tracking, '$.number') AS waybill, JSON_VALUE(tracking, '$.company') AS carrier, JSON_VALUE(tracking, '$.url') AS tracking_url FROM ${tables.orders}, UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.fulfillments')) AS fulfillment, UNNEST(JSON_QUERY_ARRAY(fulfillment, '$.trackingInfo')) AS tracking WHERE order_id=@orderId AND JSON_VALUE(tracking, '$.number') IS NOT NULL`, params: { orderId } }),
-    client().query({ query: "SELECT title,variant_title,sku,quantity,unit_price,line_total,currency_code FROM `nesterstore.d2c_tracker.shopify_order_items` WHERE order_id=@orderId ORDER BY title", params: { orderId } }),
+    itemQuery,
   ]);
   const order = (orderRows[0] as Array<Record<string, unknown>>)[0];
   if (!order) return null;

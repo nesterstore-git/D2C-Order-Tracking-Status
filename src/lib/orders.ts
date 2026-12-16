@@ -37,6 +37,12 @@ export async function getOrders(filters: { query?: string; fulfillment?: string;
     ), latest_by_waybill AS (
       SELECT * FROM shipments
       QUALIFY ROW_NUMBER() OVER (PARTITION BY carrier, waybill ORDER BY status_at DESC) = 1
+    ), shopify_tracking AS (
+      SELECT order_id, JSON_VALUE(tracking, '$.number') AS waybill, JSON_VALUE(tracking, '$.company') AS carrier
+      FROM \`nesterstore.d2c_tracker.shopify_orders\`,
+        UNNEST(JSON_QUERY_ARRAY(raw_payload, '$.fulfillments')) AS fulfillment,
+        UNNEST(JSON_QUERY_ARRAY(fulfillment, '$.trackingInfo')) AS tracking
+      WHERE JSON_VALUE(tracking, '$.number') IS NOT NULL
     ), latest_shipments AS (
       SELECT order_id,
         ARRAY_AGG(STRUCT(waybill, carrier, status, destination, status_at, expected_delivery_date) ORDER BY status_at DESC LIMIT 1)[OFFSET(0)] AS shipment,
@@ -50,12 +56,12 @@ export async function getOrders(filters: { query?: string; fulfillment?: string;
       COALESCE(s.shipment_count, 0) AS shipment_count
     FROM \`nesterstore.d2c_tracker.shopify_orders\` o
     LEFT JOIN latest_shipments s ON s.order_id = o.order_id
-    WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.waybill LIKE CONCAT('%', @query, '%')))
+    WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM shopify_tracking tracking WHERE tracking.order_id = o.order_id AND tracking.waybill LIKE CONCAT('%', @query, '%')))
       AND (@fulfillment = 'ALL' OR o.fulfillment_status = @fulfillment)
       AND (@carrier = 'ALL' OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.carrier = @carrier))
       AND (@delivery = 'ALL' OR COALESCE(s.shipment.status, 'NOT_SHIPPED') = @delivery)
-      AND (@from_date = '' OR DATE(o.created_at, 'Asia/Kolkata') >= DATE(@from_date))
-      AND (@to_date = '' OR DATE(o.created_at, 'Asia/Kolkata') <= DATE(@to_date))
+      AND (@query != '' OR @from_date = '' OR DATE(o.created_at, 'Asia/Kolkata') >= DATE(@from_date))
+      AND (@query != '' OR @to_date = '' OR DATE(o.created_at, 'Asia/Kolkata') <= DATE(@to_date))
     ORDER BY o.created_at DESC
     LIMIT @limit OFFSET @offset`;
   const [rows] = await bigQuery().query({ query: sql, params: { query: filters.query || "", fulfillment: filters.fulfillment || "ALL", delivery: filters.delivery || "ALL", carrier: filters.carrier || "ALL", from_date: filters.fromDate || "", to_date: filters.toDate || "", limit: filters.limit, offset: filters.offset } });
