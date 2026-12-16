@@ -56,7 +56,8 @@ export async function getOrders(filters: { query?: string; fulfillment?: string;
       COALESCE(s.shipment_count, 0) AS shipment_count
     FROM \`nesterstore.d2c_tracker.shopify_orders\` o
     LEFT JOIN latest_shipments s ON s.order_id = o.order_id
-    WHERE (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM shopify_tracking tracking WHERE tracking.order_id = o.order_id AND tracking.waybill LIKE CONCAT('%', @query, '%')))
+    WHERE o.order_name != '#1532'
+      AND (@query = '' OR LOWER(o.order_name) LIKE CONCAT('%', LOWER(@query), '%') OR EXISTS (SELECT 1 FROM shopify_tracking tracking WHERE tracking.order_id = o.order_id AND tracking.waybill LIKE CONCAT('%', @query, '%')))
       AND (@fulfillment = 'ALL' OR o.fulfillment_status = @fulfillment)
       AND (@carrier = 'ALL' OR EXISTS (SELECT 1 FROM latest_by_waybill shipment WHERE shipment.order_id = o.order_id AND shipment.carrier = @carrier))
       AND (@delivery = 'ALL' OR COALESCE(s.shipment.status, 'NOT_SHIPPED') = @delivery)
